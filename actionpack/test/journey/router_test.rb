@@ -492,6 +492,82 @@ module ActionDispatch
         assert_nil router.eager_load!
       end
 
+      def test_recognize_regexp_routes_without_quadratic_transition_table_move
+        get "/items/:id(.:format)", constraints: { id: /\d+/, format: /json|html/ }, to: "items#show"
+        get "/users/:username(.:format)", constraints: { username: /[%\w.-]+?/, format: /json|html/ }, to: "users#show"
+        get "/files/*path", format: false, to: "files#show"
+        get "/categories/*slug/show", format: false, to: "categories#show"
+        get "/categories/*slug(.:format)", constraints: { format: /json|html/ }, to: "categories#index"
+
+        simulator = routes.simulator
+        simulator.tt.stub(:move, ->(*) { flunk "TransitionTable#move should not be called for route recognition" }) do
+          recognized = {}
+          router.recognize(rails_env("PATH_INFO" => "/items/42.json")) { |_, params| recognized = params }
+          assert_equal({ id: "42", format: "json", controller: "items", action: "show" }, recognized)
+
+          dotted_username = ("a." * 200) + "a"
+          router.recognize(rails_env("PATH_INFO" => "/users/#{dotted_username}.json")) { |_, params| recognized = params }
+          assert_equal({ username: dotted_username, format: "json", controller: "users", action: "show" }, recognized)
+
+          deep_path = ("a/" * 200) + "photo.large.jpg"
+          router.recognize(rails_env("PATH_INFO" => "/files/#{deep_path}")) { |_, params| recognized = params }
+          assert_equal({ path: deep_path, controller: "files", action: "show" }, recognized)
+
+          matches = []
+          router.recognize(rails_env("PATH_INFO" => "/categories/a/b/c/show")) { |_, params| matches << params }
+          assert_equal(
+            [
+              { slug: "a/b/c", controller: "categories", action: "show" },
+              { slug: "a/b/c/show", controller: "categories", action: "index" },
+            ],
+            matches
+          )
+
+          matched = false
+          router.recognize(rails_env("PATH_INFO" => "/items/not-a-number")) { matched = true }
+          assert_not matched
+        end
+      end
+
+      def test_recognize_nullable_regexp_and_optional_glob
+        get "/:bar", constraints: { bar: /.*/ }, to: "nullable#show"
+        get "/files(/*path)", format: false, to: "files#show"
+
+        matched = false
+        router.recognize(rails_env("PATH_INFO" => "/")) { matched = true }
+        assert_not matched
+
+        recognized = nil
+        router.recognize(rails_env("PATH_INFO" => "/files")) { |_, params| recognized = params }
+        assert_equal({ controller: "files", action: "show" }, recognized)
+
+        router.recognize(rails_env("PATH_INFO" => "/files/a/b/c")) { |_, params| recognized = params }
+        assert_equal({ path: "a/b/c", controller: "files", action: "show" }, recognized)
+      end
+
+      def test_recognize_case_insensitive_and_negated_regexp_constraints
+        get "/:locale/posts", constraints: { locale: /en|fr/i }, to: "posts#index"
+        get "/tags/:tag", constraints: { tag: /[^\/]+/ }, format: false, to: "tags#show"
+
+        recognized = nil
+        router.recognize(rails_env("PATH_INFO" => "/EN/posts")) { |_, params| recognized = params }
+        assert_equal({ locale: "EN", controller: "posts", action: "index" }, recognized)
+
+        router.recognize(rails_env("PATH_INFO" => "/tags/ruby.on.rails")) { |_, params| recognized = params }
+        assert_equal({ tag: "ruby.on.rails", controller: "tags", action: "show" }, recognized)
+      end
+
+      def test_simulator_defers_unparenthesized_top_level_alternation
+        tt = GTG::TransitionTable.new
+        tt[0, 1] = "/"
+        tt.instance_variable_get(:@regexp_states)[1] = { /\Aa|b\Z/ => 2 }
+        tt.add_memo(2, "alt")
+
+        sim = GTG::Simulator.new(tt)
+        assert_equal ["alt"], sim.memos("/a/x") { [] }
+        assert_equal ["alt"], sim.memos("/x/b") { [] }
+      end
+
       private
         def _generate(route_name, options, recall)
           if recall

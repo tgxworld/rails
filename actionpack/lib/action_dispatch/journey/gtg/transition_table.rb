@@ -8,7 +8,7 @@ module ActionDispatch
       class TransitionTable # :nodoc:
         include Journey::NFA::Dot
 
-        attr_reader :memos
+        attr_reader :memos, :string_states, :stdparam_states, :regexp_states
 
         DEFAULT_EXP = /[^.\/?]+/
 
